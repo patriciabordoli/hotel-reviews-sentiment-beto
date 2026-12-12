@@ -2,7 +2,7 @@
 
 Text mining on two Spanish corpora, then fastText sentiment classifiers whose mistakes are reviewed with a pretrained transformer (BETO) from the Hugging Face Hub.
 
-**Key result:** 95.7% accuracy and κ 0.845 separating negative from positive reviews (fastText, held-out test set).
+**Key result:** 95.8% accuracy and κ 0.850 separating negative from positive reviews (fastText, held-out test set).
 
 ![Co-occurrence network of the Prado tweets](figures/cooccurrence-network.png)
 
@@ -30,17 +30,17 @@ Neither dataset is mine to redistribute, so they are not included here. See [`da
 
 | Target | Classes | Test accuracy | Test κ |
 | --- | --- | --- | --- |
-| Star rating | 5 | 0.63 | TODO |
-| Sentiment | 3 (negative, neutral, positive) | TODO | TODO |
-| Sentiment | 2 (negative, positive) | 0.957 | 0.845 |
+| Star rating | 5 | 0.622 | 0.437 |
+| Sentiment | 3 (negative, neutral, positive) | 0.829 | 0.615 |
+| Sentiment | 2 (negative, positive) | 0.958 | 0.850 |
 
-The five-level model confuses neighbouring ratings; grouping them into sentiment fixes most of it. Most binary errors are negative reviews predicted as positive, the majority class.
+The five-level model confuses neighbouring ratings; grouping them into sentiment helps, and neutral reviews stay the hardest class (sensitivity 0.38). Most binary errors are negative reviews predicted as positive, the majority class.
 
 ![Confusion matrix of the binary model](figures/confusion-binary.png)
 
 **3. Error audit with BETO**
 
-The test reviews the binary model got wrong (TODO of 2,301) are run through [`finiteautomata/beto-sentiment-analysis`](https://huggingface.co/finiteautomata/beto-sentiment-analysis) (a Spanish BERT fine-tuned on TASS 2020), loaded from the Hugging Face Hub with `transformers` from R via `reticulate`. BETO reads the original review text, with punctuation and stop words, rather than the cleaned tokens fastText uses. TODO: share of errors BETO gets right. Many of the cases it also gets wrong mix praise and complaints, or carry a star rating that does not match the tone of the text.
+The 97 test reviews the binary model got wrong (out of 2,301) are run through [`finiteautomata/beto-sentiment-analysis`](https://huggingface.co/finiteautomata/beto-sentiment-analysis) (a Spanish BERT fine-tuned on TASS 2020), loaded from the Hugging Face Hub with `transformers` from R via `reticulate`. BETO reads the original review text, with punctuation and stop words, rather than the cleaned tokens fastText uses. BETO classifies 53 of them correctly (55%), calls 15 neutral and gets 29 wrong. Many of the cases it also gets wrong mix praise and complaints, or carry a star rating that does not match the tone of the text.
 
 ![BETO verdicts on the fastText errors](figures/beto-audit.png)
 
