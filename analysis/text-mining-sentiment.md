@@ -688,66 +688,62 @@ nearest <- function(w, n = 8) {
   data.frame(term = names(sims), cosine = round(sims, 3), row.names = NULL)
 }
 for (w in c("murillo", "bernardino", "brueghel", "capilla")) {
-  print(show_table(nearest(w), caption = paste("Nearest terms to", w)))
+  cat(show_table(nearest(w), caption = paste("Nearest terms to", w)), sep = "\n")
+  cat("\n\n")
 }
 ```
 
-    ## 
-    ## 
-    ## Table: Nearest terms to murillo
-    ## 
-    ## |term       | cosine|
-    ## |:----------|------:|
-    ## |murillo    |  1.000|
-    ## |pródigo    |  0.748|
-    ## |barroco    |  0.689|
-    ## |andaluz    |  0.575|
-    ## |hijo       |  0.546|
-    ## |serie      |  0.465|
-    ## |neologismo |  0.383|
-    ## |pintado    |  0.381|
-    ## 
-    ## 
-    ## Table: Nearest terms to bernardino
-    ## 
-    ## |term       | cosine|
-    ## |:----------|------:|
-    ## |bernardino |  1.000|
-    ## |siena      |  0.676|
-    ## |san        |  0.445|
-    ## |boceto     |  0.391|
-    ## |goya       |  0.372|
-    ## |sofonisba  |  0.370|
-    ## |murillo    |  0.343|
-    ## |pérez      |  0.327|
-    ## 
-    ## 
-    ## Table: Nearest terms to brueghel
-    ## 
-    ## |term       | cosine|
-    ## |:----------|------:|
-    ## |brueghel   |  1.000|
-    ## |viejo      |  0.634|
-    ## |jan        |  0.555|
-    ## |rubens     |  0.534|
-    ## |olfato     |  0.489|
-    ## |diversidad |  0.414|
-    ## |gratuito   |  0.395|
-    ## |marzo      |  0.380|
-    ## 
-    ## 
-    ## Table: Nearest terms to capilla
-    ## 
-    ## |term     | cosine|
-    ## |:--------|------:|
-    ## |capilla  |  1.000|
-    ## |herrera  |  0.675|
-    ## |fresco   |  0.660|
-    ## |carracci |  0.615|
-    ## |lugar    |  0.508|
-    ## |junio    |  0.498|
-    ## |annibale |  0.476|
-    ## |estudios |  0.417|
+| term       | cosine |
+|:-----------|-------:|
+| murillo    |  1.000 |
+| pródigo    |  0.748 |
+| barroco    |  0.689 |
+| andaluz    |  0.575 |
+| hijo       |  0.546 |
+| serie      |  0.465 |
+| neologismo |  0.383 |
+| pintado    |  0.381 |
+
+Nearest terms to murillo
+
+| term       | cosine |
+|:-----------|-------:|
+| bernardino |  1.000 |
+| siena      |  0.676 |
+| san        |  0.445 |
+| boceto     |  0.391 |
+| goya       |  0.372 |
+| sofonisba  |  0.370 |
+| murillo    |  0.343 |
+| pérez      |  0.327 |
+
+Nearest terms to bernardino
+
+| term       | cosine |
+|:-----------|-------:|
+| brueghel   |  1.000 |
+| viejo      |  0.634 |
+| jan        |  0.555 |
+| rubens     |  0.534 |
+| olfato     |  0.489 |
+| diversidad |  0.414 |
+| gratuito   |  0.395 |
+| marzo      |  0.380 |
+
+Nearest terms to brueghel
+
+| term     | cosine |
+|:---------|-------:|
+| capilla  |  1.000 |
+| herrera  |  0.675 |
+| fresco   |  0.660 |
+| carracci |  0.615 |
+| lugar    |  0.508 |
+| junio    |  0.498 |
+| annibale |  0.476 |
+| estudios |  0.417 |
+
+Nearest terms to capilla
 
 ### t-SNE projection
 

@@ -456,14 +456,15 @@ word_vectors <- wv_main + t(glove$components)
 
 ### Nearest neighbours
 
-```{r similarities}
+```{r similarities, results = "asis"}
 nearest <- function(w, n = 8) {
   cos_sim <- sim2(x = word_vectors, y = word_vectors[w, , drop = FALSE], method = "cosine", norm = "l2")
   sims <- head(sort(cos_sim[, 1], decreasing = TRUE), n)
   data.frame(term = names(sims), cosine = round(sims, 3), row.names = NULL)
 }
 for (w in c("murillo", "bernardino", "brueghel", "capilla")) {
-  print(show_table(nearest(w), caption = paste("Nearest terms to", w)))
+  cat(show_table(nearest(w), caption = paste("Nearest terms to", w)), sep = "\n")
+  cat("\n\n")
 }
 ```
 
