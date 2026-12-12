@@ -1,0 +1,717 @@
+---
+title: "Museum Tweets and Hotel Reviews: Text Mining, fastText Sentiment and a BETO Error Audit"
+author: "Patricia Bordonaba"
+date: "2024-09-08"
+output:
+  github_document:
+    toc: true
+    toc_depth: 2
+  html_document:
+    toc: true
+    toc_float: true
+    theme: flatly
+    code_folding: hide
+---
+
+Two Spanish corpora. Part 1 mines 1,158 tweets from the Prado Museum account: linguistic annotation, keyword extraction, co-occurrence networks and word embeddings. Part 2 trains fastText sentiment classifiers on 13,241 accommodation reviews from Andalusia, and Part 3 audits the binary classifier's errors with a Spanish BERT model (BETO) from the Hugging Face Hub.
+
+**Data:** neither dataset is redistributable, so they are not in the repository. Place them as `data/evaluacion.RData` (two data frames, `prado` and `reviews`; see `data/README.md`).
+
+**How to run:** the `udpipe` model is downloaded to `models/` on the first run. Part 3 sets up its own Python environment with `transformers` and `torch` through `reticulate` (version 1.41 or later). Interactive widgets (data tables, network and t-SNE explorers) only appear in the HTML version of the report.
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(warning = FALSE, message = FALSE, dev.args = list(bg = "white"))
+```
+
+# 0. Libraries and data
+
+```{r libraries}
+rm(list = ls())
+suppressPackageStartupMessages({
+  library(here)
+  library(dplyr)
+  library(tidyverse)
+  library(knitr)
+  library(ggplot2)
+  library(lattice)
+  library(udpipe)
+  library(textrank)
+  library(igraph)
+  library(ggraph)
+  library(text2vec)
+  library(Rtsne)
+  library(ggrepel)
+  library(ggiraph)
+  library(visNetwork)
+  library(DT)
+  library(fastrtext)
+  library(yardstick)
+  library(reticulate)
+})
+
+dir.create(here("models"), showWarnings = FALSE)
+
+# Interactive widgets only render in HTML output
+is_html <- knitr::pandoc_to(c("html", "html4", "html5"))
+
+show_table <- function(x, n = NULL, caption = NULL) {
+  if (!is.null(n)) x <- head(x, n)
+  knitr::kable(x, caption = caption, digits = 3)
+}
+
+plot_network <- function(edges, title, subtitle = "Nouns, adjectives and proper nouns", weight = "cooc") {
+  g <- graph_from_data_frame(edges)
+  ggraph(g, layout = "fr") +
+    geom_edge_link(aes(width = .data[[weight]], edge_alpha = .data[[weight]]), edge_colour = "lightgreen") +
+    geom_node_text(aes(label = name), col = "darkblue", size = 3) +
+    theme_graph(base_family = "sans") +
+    theme(legend.position = "none", plot.title = element_text(size = 14), plot.margin = margin(0, 0, 0, 0)) +
+    labs(title = title, subtitle = subtitle)
+}
+
+interactive_network <- function(edges, n = 130) {
+  edges <- head(edges, n)
+  colnames(edges)[3] <- "width"
+  edges$width <- scales::rescale(edges$width, to = c(0, 30))
+  visIgraph(graph_from_data_frame(edges)) %>%
+    visEdges(color = list(color = "gray", highlight = "lightgreen"), arrows = list(to = list(enabled = FALSE))) %>%
+    visNodes(size = 15, font = list(size = 22))
+}
+
+freq_barchart <- function(df, value, title, xlab, n = 25) {
+  barchart(reformulate(value, "key"), data = head(df, n), col = "lightgreen",
+           main = list(title, cex = 1), xlab = xlab)
+}
+```
+
+```{r data}
+load(here("data", "evaluacion.RData"))
+```
+
+# 1. Text mining of the Prado tweets
+
+The `prado` data frame has 1,158 tweets from the Prado Museum account with two columns: `created_at` (timestamp, January 2021 to June 2022) and `text`.
+
+## 1.1 Cleaning
+
+A new column, `textmining`, holds the cleaned text.
+
+```{r cleaning}
+clean_tweet <- function(text) {
+  text %>%
+    gsub("@\\w+", "", .) %>%                                     # mentions
+    gsub("#\\w+", "", .) %>%                                     # hashtags
+    gsub("http[^[:blank:]]*", "", .) %>%                         # URLs
+    gsub("\\w+@\\w+.\\w+", "", .) %>%                            # e-mails
+    gsub("([.]|,|;|:)([[:alpha:]])", "\\1 \\2", .) %>%           # space after punctuation
+    gsub("[^[:alpha:][:digit:][:space:].,:;-]", "", .) %>%       # keep letters, digits, basic punctuation
+    gsub("\\s{2,}", " ", .) %>%
+    trimws()
+}
+prado$textmining <- clean_tweet(prado$text)
+```
+
+The analysis covers July 2021 to June 2022.
+
+```{r time-window}
+prado$created_at <- as.POSIXct(prado$created_at, format = "%Y-%m-%d %H:%M:%S")
+prado_filtered <- prado %>%
+  filter(created_at >= as.POSIXct("2021-07-01") & created_at < as.POSIXct("2022-07-01"))
+nrow(prado_filtered)
+show_table(prado_filtered[, c("created_at", "textmining")], n = 5)
+```
+
+## 1.2 Linguistic annotation
+
+Tokenisation, part-of-speech tagging and lemmatisation with `udpipe` and the Spanish GSD model.
+
+```{r udpipe}
+udpipe_file <- here("models", "spanish-gsd-ud-2.5-191206.udpipe")
+if (!file.exists(udpipe_file)) {
+  udpipe_download_model(language = "spanish-gsd", model_dir = here("models"))
+}
+ud_model <- udpipe_load_model(file = udpipe_file)
+
+x <- udpipe(x = prado_filtered$textmining, ud_model, parallel.cores = 1, parser = "none")
+x <- as.data.frame(x)
+x$lemma <- tolower(x$lemma)
+
+x %>% count(upos, sort = TRUE) %>% show_table()
+```
+
+Tokens the model cannot tag are labelled `X`:
+
+```{r upos-x}
+x %>% filter(upos == "X") %>% count(lemma, sort = TRUE) %>% show_table(n = 20)
+```
+
+Times (`12.30h`, `9.50am`) and year ranges (`1541-1544`) are not tagged as numbers, and a few words get no lemma. The corrections below fix them.
+
+```{r fix-numbers}
+manual <- tibble::tribble(
+  ~token,      ~upos,  ~lemma,
+  "online",    "ADJ",  "online",
+  "conoz",     "VERB", "conocer",
+  "reconoz",   "VERB", "reconocer",
+  "sala",      "NOUN", "sala",
+  "gigapixel", "NOUN", "gigapixel",
+  "co2",       "NOUN", "co2"
+)
+for (i in seq_len(nrow(manual))) {
+  hit <- tolower(x$token) == manual$token[i]
+  x$upos[hit]  <- manual$upos[i]
+  x$lemma[hit] <- manual$lemma[i]
+}
+
+is_time  <- grepl("[[:digit:]]h", x$lemma) | grepl("[[:digit:]](am|pm)", x$lemma)
+is_range <- grepl("\\d{3}-\\d{3}", x$lemma) | grepl("\\d{4}/\\d{4}", x$lemma)
+x$upos[is_time | is_range] <- "NUM"
+
+x %>% filter(is_time | is_range) %>% distinct(token, lemma, upos) %>% show_table(n = 10)
+```
+
+```{r review-terms, eval = knitr::pandoc_to(c("html", "html4", "html5"))}
+# Browse nouns, verbs, adjectives and proper nouns to spot tagging errors (HTML only)
+x %>% filter(upos %in% c("NOUN", "VERB", "ADJ", "PROPN")) %>% select(token, lemma, upos) %>% DT::datatable()
+```
+
+Reviewing those terms surfaced wrong lemmas and tags, corrected here. Matching is case-insensitive on the token (or on the lemma, where stated).
+
+```{r fix-lemmas}
+lemma_fixes_by_token <- list(
+  "aprender" = c("aprende"),
+  "descubrir" = c("descubriendo"),
+  "impartir" = c("impartida"),
+  "dedicar" = c("dedicadas"),
+  "animar" = c("anímate", "animéis"),
+  "arrodillar" = c("arrodillado"),
+  "asomar" = c("asoma"),
+  "atribuir" = c("atribuidas", "atribuidos"),
+  "atrever" = c("atrévete"),
+  "aunar" = c("aúna"),
+  "ceder" = c("cedidos"),
+  "celebrar" = c("celebrada", "celebrado"),
+  "clausurar" = c("clausura"),
+  "colgar" = c("colgada"),
+  "comentar" = c("comentado", "comentada"),
+  "comer" = c("come"),
+  "buscar" = c("buscados"),
+  "comisariar" = c("comisariado", "comisariada"),
+  "componer" = c("compuesto", "compuesta"),
+  "concebir" = c("concibió"),
+  "conocer" = c("conocida", "conocido"),
+  "construir" = c("construido", "construida"),
+  "abrir" = c("abiertas", "abierta", "abierto"),
+  "abarquillar" = c("abarquillada"),
+  "retrato" = c("retratos"),
+  "prorrogar" = c("prorroga"),
+  "su" = c("suyo"),
+  "afín" = c("afines"),
+  "anatomía" = c("anatomía"),
+  "apasionado" = c("apasionada", "apasionado"),
+  "americano" = c("americana"),
+  "audioguía" = c("audioguía"),
+  "aureliano" = c("aureliano"),
+  "basar" = c("basado"),
+  "biografía" = c("biografía"),
+  "apolo" = c("apolo"),
+  "último" = c("últimos", "último"),
+  "pintado" = c("pintado", "pintada", "pintados", "pintadas")
+)
+
+for (lem in names(lemma_fixes_by_token)) {
+  x$lemma[tolower(x$token) %in% lemma_fixes_by_token[[lem]]] <- lem
+}
+```
+
+```{r fix-upos}
+upos_fixes_by_token <- list(
+  "NOUN" = c("anatomía", "bienestar", "cita", "altar", "clausura", "audioguía", "biografía", "domingo", "julio", "filosofía", "cine", "itinerario", "museo", "historia", "amigos", "atrapador", "lunes", "jefe", "conservación", "pintura", "junio", "guía", "app", "store", "curso", "agosto", "consultas", "encuentro", "educación", "museos", "convocatoria", "septiembre", "restaurador", "seminario", "exposición", "vídeo", "infanta", "visita", "climatización", "mantenimiento", "técnico", "técnicos", "gestión", "emergencias", "sábados", "tríptico", "octubre", "enero", "catálogo", "arquitectura", "proyecto"),
+  "DET" = c("suyo"),
+  "ADJ" = c("afines", "apasionada", "apasionado", "americana", "española", "internacional", "nacional", "gótica"),
+  "PROPN" = c("alpes", "aureliano", "apolo"),
+  "VERB" = c("basado")
+)
+
+upos_fixes_by_lemma <- list(
+  "ADJ" = c("último", "barroco", "guiado", "dedicado", "pintado", "pintada"),
+  "NOUN" = c("museo", "amigo", "facebook", "youtube", "instagram", "febrero", "san", "pintura", "universidad")
+)
+
+for (tag in names(upos_fixes_by_token)) {
+  x$upos[tolower(x$token) %in% upos_fixes_by_token[[tag]]] <- tag
+}
+for (tag in names(upos_fixes_by_lemma)) {
+  x$upos[x$lemma %in% upos_fixes_by_lemma[[tag]]] <- tag
+}
+```
+
+## 1.3 Most frequent terms
+
+```{r frequent-terms, fig.height = 6}
+top_terms <- function(tag) {
+  f <- txt_freq(subset(x, upos == tag)$lemma)
+  f$key <- factor(f$key, levels = rev(f$key))
+  f
+}
+nouns   <- top_terms("NOUN")
+adjs    <- top_terms("ADJ")
+verbs   <- top_terms("VERB")
+propns  <- top_terms("PROPN")
+
+freq_barchart(nouns,  "freq", "Most frequent nouns",        "Frequency", n = 20)
+freq_barchart(adjs,   "freq", "Most frequent adjectives",   "Frequency", n = 20)
+freq_barchart(verbs,  "freq", "Most frequent verbs",        "Frequency")
+freq_barchart(propns, "freq", "Most frequent proper nouns", "Frequency")
+```
+
+## 1.4 Keywords
+
+Four methods, all on nouns, adjectives and proper nouns, keeping multi-word keywords that appear more than five times.
+
+**RAKE** (Rapid Automatic Keyword Extraction), up to three-word keywords:
+
+```{r rake, fig.height = 6}
+relevant <- x$upos %in% c("NOUN", "ADJ", "PROPN")
+
+prado_rake <- keywords_rake(x = x, term = "lemma", group = "doc_id", relevant = relevant, ngram_max = 3)
+prado_rake <- subset(prado_rake, freq > 5 & ngram > 1)
+prado_rake$key <- factor(prado_rake$keyword, levels = rev(prado_rake$keyword))
+freq_barchart(prado_rake, "rake", "Keywords: RAKE", "RAKE score")
+```
+
+**PMI collocations**: word sequences that co-occur more often than chance would predict.
+
+```{r pmi, fig.height = 6}
+prado_pmi <- keywords_collocation(subset(x, upos %in% c("NOUN", "ADJ", "PROPN")),
+                                  term = "lemma", group = "doc_id", n_min = 5)
+prado_pmi$key <- factor(prado_pmi$keyword, levels = rev(prado_pmi$keyword))
+freq_barchart(prado_pmi, "pmi", "Keywords: PMI collocations", "Pointwise mutual information")
+```
+
+**Noun phrases** with the pattern `(A|N)*N(P+D*(A|N)*N)*`. Pronouns and numbers are excluded so they are not read as nouns or adjectives. Phrases contained in a longer keyword are dropped.
+
+```{r noun-phrases, fig.height = 6}
+x$phrase_tag <- as_phrasemachine(x$upos, type = "upos")
+x$phrase_tag[x$upos %in% c("PRON", "NUM")] <- "O"
+
+prado_phrases <- keywords_phrases(x$phrase_tag, term = tolower(x$token),
+                                  pattern = "(A|N)*N(P+D*(A|N)*N)*", is_regex = TRUE, detailed = FALSE)
+prado_phrases <- subset(prado_phrases, freq > 5 & ngram > 1)
+
+nested_phrases <- c("pródigo de murillo", "hijo pródigo", "copia de mona", "mona lisa", "conservación de pintura",
+                    "jefe de conservación", "frescos de la capilla", "capilla herrera", "días de la semana",
+                    "san bernardino", "bernardino de siena", "donaciones de la fundación", "rafael lópez",
+                    "lópez guzmán", "cuarenta años", "años de amistad", "planteamientos sobre la práctica")
+prado_phrases <- subset(prado_phrases, !(keyword %in% nested_phrases))
+prado_phrases$key <- factor(prado_phrases$keyword, levels = rev(prado_phrases$keyword))
+freq_barchart(prado_phrases, "freq", "Keywords: noun phrases", "Frequency")
+```
+
+**TextRank** builds a graph of consecutive relevant words and combines the strongest into keywords.
+
+```{r textrank, fig.height = 6}
+prado_textrank <- textrank_keywords(x$token, relevant = relevant, ngram_max = 4, sep = " ")
+prado_textrank <- subset(prado_textrank$keywords, freq > 5 & ngram > 1)
+prado_textrank <- subset(prado_textrank, !(keyword %in% c("López Guzmán", "da Vinci")))
+prado_textrank$key <- factor(prado_textrank$keyword, levels = rev(prado_textrank$keyword))
+freq_barchart(prado_textrank, "freq", "Keywords: TextRank", "Frequency")
+```
+
+```{r wordcloud, fig.height = 6}
+wordcloud::wordcloud(words = prado_textrank$keyword, freq = prado_textrank$freq, random.order = FALSE,
+                     colors = RColorBrewer::brewer.pal(8, "Dark2"), scale = c(1.7, 0.3))
+```
+
+## 1.5 Co-occurrences
+
+How often each term is followed by another. Words that are routine in the museum's posts (museum, Prado, video, visit…) are removed so the topics stand out.
+
+```{r cooc}
+routine_words <- c("último", "día", "semana", "año", "sala", "español", "inglés", "obra", "maestro", "arte", "museo",
+                   "prado", "vídeo", "conferencia", "canal", "youtube", "colección", "visita", "guiado", "exposición",
+                   "instagram", "facebook", "conservación", "pintura", "comisario", "muestra", "lunes", "domingo",
+                   "taquilla")
+terms <- subset(x, upos %in% c("ADJ", "NOUN", "PROPN") & !(lemma %in% routine_words))
+
+cooc_next <- cooccurrence(terms$lemma)
+show_table(cooc_next, n = 15)
+```
+
+```{r cooc-next-network, fig.height = 7}
+p_cooc <- plot_network(head(cooc_next, 120), "Co-occurrences (consecutive words)")
+p_cooc
+```
+
+Allowing one word in between (skip-gram of 1):
+
+```{r cooc-skip, fig.height = 7}
+cooc_skip <- cooccurrence(terms$lemma, skipgram = 1)
+plot_network(head(cooc_skip, 120), "Co-occurrences (words within two positions)")
+```
+
+```{r cooc-interactive, eval = knitr::pandoc_to(c("html", "html4", "html5"))}
+interactive_network(cooc_skip)
+```
+
+## 1.6 Correlations
+
+Which terms appear in the same sentence, measured by correlation over a sentence-term matrix (terms with at least 10 occurrences, |r| > 0.2).
+
+```{r correlations, fig.height = 7}
+terms$id <- unique_identifier(terms, fields = c("doc_id", "sentence_id"))
+dtm_prado <- document_term_frequencies(terms, document = "id", term = "lemma") %>%
+  document_term_matrix() %>%
+  dtm_remove_lowfreq(minfreq = 10)
+
+term_cor <- as_cooccurrence(dtm_cor(dtm_prado))
+term_cor$cooc <- abs(term_cor$cooc)
+term_cor <- subset(term_cor, term1 < term2 & cooc > 0.2)
+term_cor <- term_cor[order(term_cor$cooc, decreasing = TRUE), ]
+rownames(term_cor) <- NULL
+
+show_table(term_cor, n = 15)
+plot_network(head(term_cor, 120), "Term correlations")
+```
+
+## 1.7 Painters and exhibitions
+
+Reading the networks above gives the main painters and exhibitions of the period:
+
+- **Annibale Carracci**: *The frescoes of the Herrera Chapel*.
+- **Goya**: *San Bernardino of Siena*.
+- **Leonardo**: *Leonardo and the copy of the Mona Lisa*.
+- **Murillo**: *Murillo's Prodigal Son and the art of storytelling in the Andalusian Baroque*.
+- **Luis Paret** and **Francisco Pradilla**.
+- Other exhibition: *Tornaviaje. Ibero-American art in Spain*.
+- Other painters: Clara Peeters, Sofonisba Anguissola, Hieronymus Bosch, Velázquez.
+
+Two exhibitions in detail: the first five tweets about each and their co-occurrences.
+
+```{r topic-functions}
+topic_tweets <- function(pattern) {
+  prado_filtered %>%
+    filter(grepl(pattern, text, ignore.case = TRUE)) %>%
+    select(created_at, text) %>%
+    arrange(created_at) %>%
+    head(5)
+}
+topic_cooc <- function(pattern) {
+  docs <- as.character(which(grepl(pattern, prado_filtered$text, ignore.case = TRUE)))  # udpipe doc_id = row number
+  t <- subset(x, doc_id %in% docs & upos %in% c("NOUN", "ADJ", "PROPN"))
+  cooccurrence(t$lemma)
+}
+```
+
+### Tornaviaje
+
+```{r tornaviaje, fig.height = 7}
+show_table(topic_tweets("Tornaviaje"))
+cooc_tornaviaje <- topic_cooc("Tornaviaje")
+show_table(cooc_tornaviaje, n = 15)
+plot_network(head(cooc_tornaviaje, 100), "Co-occurrences: Tornaviaje")
+```
+
+### Murillo's Prodigal Son
+
+```{r murillo, fig.height = 7}
+show_table(topic_tweets("HijoPródigoMurillo|Murillo"))
+cooc_murillo <- topic_cooc("HijoPródigoMurillo|Murillo")
+show_table(cooc_murillo, n = 15)
+plot_network(head(cooc_murillo, 100), "Co-occurrences: Murillo's Prodigal Son")
+```
+
+## 1.8 Word embeddings (GloVe)
+
+One document per tweet, made of its noun, adjective and proper-noun lemmas.
+
+```{r glove-docs}
+lemmas_by_doc <- subset(x, upos %in% c("NOUN", "ADJ", "PROPN"), select = c("doc_id", "lemma"))
+lemmas_by_doc <- split(lemmas_by_doc$lemma, lemmas_by_doc$doc_id)
+docs <- data.frame(id = names(lemmas_by_doc), text = vapply(lemmas_by_doc, paste, "", collapse = " "))
+```
+
+Vocabulary: routine words plus a few uninformative ones are removed, and terms with fewer than five occurrences are pruned. The term co-occurrence matrix uses a window of five words.
+
+```{r glove-vocab}
+glove_stopwords <- c(routine_words, "parte", "mañana", "b", "dar", "semana")
+
+tokens <- space_tokenizer(docs$text)
+it <- itoken(tokens, progressbar = FALSE)
+vocab <- create_vocabulary(it, stopwords = iconv(glove_stopwords, to = "UTF-8"))
+vocab <- prune_vocabulary(vocab, term_count_min = 5)
+vectorizer <- vocab_vectorizer(vocab)
+tcm <- create_tcm(it, vectorizer, skip_grams_window = 5)
+nrow(vocab)
+```
+
+The corpus is small, so 50 dimensions with `x_max = 10`, up to 100 iterations with early stopping. Main and context vectors are summed.
+
+```{r glove-fit}
+set.seed(123)
+glove <- GlobalVectors$new(rank = 50, x_max = 10)
+wv_main <- glove$fit_transform(tcm, n_iter = 100, convergence_tol = 0.005, n_threads = 1)
+word_vectors <- wv_main + t(glove$components)
+```
+
+### Nearest neighbours
+
+```{r similarities}
+nearest <- function(w, n = 8) {
+  cos_sim <- sim2(x = word_vectors, y = word_vectors[w, , drop = FALSE], method = "cosine", norm = "l2")
+  sims <- head(sort(cos_sim[, 1], decreasing = TRUE), n)
+  data.frame(term = names(sims), cosine = round(sims, 3), row.names = NULL)
+}
+for (w in c("murillo", "bernardino", "brueghel", "capilla")) {
+  print(show_table(nearest(w), caption = paste("Nearest terms to", w)))
+}
+```
+
+### t-SNE projection
+
+Perplexity 20 (values between 5 and 50 were tried; 20 kept clusters of related artists and exhibitions together).
+
+```{r tsne, fig.height = 8, fig.width = 9}
+set.seed(123)
+tsne <- Rtsne(word_vectors, dims = 2, perplexity = 20, max_iter = 2000)
+tsne_df <- data.frame(x = tsne$Y[, 1], y = tsne$Y[, 2], term = rownames(word_vectors))[1:250, ]
+
+p_tsne <- ggplot(tsne_df, aes(x, y)) +
+  geom_point(size = 0.8) +
+  geom_text_repel(aes(label = term), size = 2.8, box.padding = 0.1, color = "darkblue", max.overlaps = 20) +
+  labs(title = "Prado tweets: GloVe embeddings projected with t-SNE", x = NULL, y = NULL) +
+  theme_bw()
+p_tsne
+```
+
+```{r tsne-interactive, eval = knitr::pandoc_to(c("html", "html4", "html5"))}
+ggobj <- ggplot(tsne_df, aes(x, y, tooltip = term, data_id = term)) +
+  geom_point_interactive() +
+  geom_text_repel(aes(label = term), size = 2.8, box.padding = 0.1, color = "darkblue") +
+  labs(title = "Prado tweets: GloVe embeddings (t-SNE)", x = NULL, y = NULL) + theme_bw()
+girafe(ggobj = ggobj, width_svg = 9.6, height_svg = 8) %>% girafe_options(opts_zoom(min = 1, max = 3))
+```
+
+# 2. Sentiment classification of accommodation reviews
+
+The `reviews` data frame has 13,241 reviews of hotels, hostels and campsites in Andalusia: `title`, `review_text` and `rating` (1 = very bad to 5 = very good).
+
+```{r reviews}
+reviews <- reviews %>%
+  mutate(rating = factor(rating),
+         review = paste(title, review_text))
+table(reviews$rating)
+```
+
+Title and text are joined. For fastText the text is lower-cased, Spanish stop words (`stopwords-iso`, 732 words) are removed, and only letters and digits are kept.
+
+```{r reviews-cleaning}
+reviews$textmining <- reviews$review %>%
+  tolower() %>%
+  tm::removeWords(stopwords::stopwords("es", source = "stopwords-iso")) %>%
+  gsub("[^[:alpha:][:digit:][:blank:]]", " ", .) %>%
+  gsub("\\s{2,}", " ", .) %>%
+  trimws()
+```
+
+Helpers to train fastText (via `fastrtext`) and evaluate it on a held-out test set. Every split is stratified on the target (80/20). Training uses one thread so results are reproducible.
+
+```{r fasttext-helpers}
+train_fasttext <- function(train, target, params) {
+  file_text  <- tempfile()
+  file_model <- tempfile()
+  writeLines(paste0("__label__", train[[target]], " ", train$textmining), con = file_text)
+  execute(commands = c("supervised", "-input", file_text, "-output", file_model, params,
+                       "-thread", 1, "-verbose", 0))
+  load_model(paste0(file_model, ".bin"))
+}
+
+predict_fasttext <- function(model, data, levels) {
+  factor(names(unlist(predict(model, sentences = data$textmining))), levels = levels)
+}
+
+class_metrics <- function(pred, truth) {
+  cm <- caret::confusionMatrix(pred, truth)
+  by_class <- if (is.matrix(cm$byClass)) cm$byClass else t(as.matrix(cm$byClass))
+  res <- data.frame(Class = if (is.matrix(cm$byClass)) sub("Class: ", "", rownames(by_class)) else levels(truth)[1],
+                    `Balanced accuracy` = by_class[, "Balanced Accuracy"], F1 = by_class[, "F1"],
+                    Sensitivity = by_class[, "Sensitivity"], Specificity = by_class[, "Specificity"],
+                    check.names = FALSE, row.names = NULL)
+  list(table = res, accuracy = cm$overall[["Accuracy"]], kappa = cm$overall[["Kappa"]], cm = cm)
+}
+
+plot_confusion <- function(pred, truth, title) {
+  autoplot(yardstick::conf_mat(table(Prediction = pred, Truth = truth)), type = "heatmap") +
+    scale_fill_gradient(low = "white", high = "dodgerblue4") +
+    labs(title = title) +
+    theme(legend.position = "none")
+}
+
+stratified_split <- function(data, target, seed = 213) {
+  set.seed(seed)
+  idx <- caret::createDataPartition(y = data[[target]], times = 1, p = 0.8, list = FALSE)
+  list(train = data[idx, ], test = data[-idx, ])
+}
+```
+
+## 2.1 Five-level rating
+
+```{r rating-model}
+split1 <- stratified_split(reviews, "rating")
+c(train = nrow(split1$train), test = nrow(split1$test))
+
+model1 <- train_fasttext(split1$train, "rating",
+                         c("-dim", 100, "-t", 0.0002, "-lr", 0.04, "-ws", 16, "-epoch", 70, "-minCount", 2))
+pred1 <- predict_fasttext(model1, split1$test, levels(reviews$rating))
+m1 <- class_metrics(pred1, split1$test$rating)
+show_table(m1$table)
+c(accuracy = m1$accuracy, kappa = m1$kappa)
+plot_confusion(pred1, split1$test$rating, "Five-level rating")
+```
+
+Ratings 1 and 5 are recognised well; the middle levels (2, 3, 4) are often confused with their neighbours. Grouping them into sentiment should help.
+
+## 2.2 Three-class sentiment
+
+Negative for ratings below 3, neutral for 3 and positive above 3.
+
+```{r sentiment3-model}
+reviews$sentiment <- factor(case_when(
+  as.integer(as.character(reviews$rating)) < 3 ~ "negative",
+  as.integer(as.character(reviews$rating)) == 3 ~ "neutral",
+  TRUE ~ "positive"
+), levels = c("negative", "neutral", "positive"))
+table(reviews$sentiment)
+
+split2 <- stratified_split(reviews, "sentiment")
+model2 <- train_fasttext(split2$train, "sentiment",
+                         c("-dim", 100, "-t", 0.0002, "-lr", 0.1, "-ws", 5, "-epoch", 50, "-minCount", 5))
+pred2 <- predict_fasttext(model2, split2$test, levels(reviews$sentiment))
+m2 <- class_metrics(pred2, split2$test$sentiment)
+show_table(m2$table)
+c(accuracy = m2$accuracy, kappa = m2$kappa)
+plot_confusion(pred2, split2$test$sentiment, "Three-class sentiment")
+```
+
+Much better than the five-level model. Neutral reviews remain the hardest class.
+
+## 2.3 Binary sentiment (negative vs positive)
+
+Neutral reviews are dropped.
+
+```{r sentiment2-model}
+reviews_bin <- reviews %>%
+  filter(sentiment != "neutral") %>%
+  mutate(sentiment = factor(sentiment, levels = c("negative", "positive")))
+table(reviews_bin$sentiment)
+
+split3 <- stratified_split(reviews_bin, "sentiment")
+model3 <- train_fasttext(split3$train, "sentiment",
+                         c("-dim", 20, "-t", 0.0001, "-lr", 0.01, "-ws", 5, "-epoch", 20, "-minCount", 2))
+test3 <- split3$test
+test3$predict <- predict_fasttext(model3, test3, levels(reviews_bin$sentiment))
+m3 <- class_metrics(test3$predict, test3$sentiment)
+show_table(data.frame(Accuracy = m3$accuracy, Kappa = m3$kappa,
+                      Sensitivity = m3$cm$byClass[["Sensitivity"]], Specificity = m3$cm$byClass[["Specificity"]]))
+p_conf_bin <- plot_confusion(test3$predict, test3$sentiment, "Binary sentiment (fastText)")
+p_conf_bin
+```
+
+Sensitivity is measured on the negative class: most errors are negative reviews predicted as positive, the majority class.
+
+## 2.4 Summary
+
+```{r fasttext-summary}
+fasttext_summary <- data.frame(
+  Target = c("Rating (5 levels)", "Sentiment (3 classes)", "Sentiment (2 classes)"),
+  Accuracy = c(m1$accuracy, m2$accuracy, m3$accuracy),
+  Kappa = c(m1$kappa, m2$kappa, m3$kappa),
+  `Mean balanced accuracy` = c(mean(m1$table$`Balanced accuracy`), mean(m2$table$`Balanced accuracy`),
+                               m3$cm$byClass[["Balanced Accuracy"]]),
+  check.names = FALSE
+)
+show_table(fasttext_summary)
+```
+
+# 3. Auditing the binary classifier's errors with BETO
+
+The reviews the binary fastText model got wrong are passed to [`finiteautomata/beto-sentiment-analysis`](https://huggingface.co/finiteautomata/beto-sentiment-analysis), a Spanish BERT (BETO) fine-tuned for sentiment on the TASS 2020 corpus, which returns NEG, NEU or POS. The model reads the original review (title and text, with punctuation and stop words), since a transformer uses that context; long reviews are truncated to 512 tokens.
+
+```{r beto-errors}
+fasttext_errors <- test3 %>% filter(predict != sentiment)
+nrow(fasttext_errors)
+```
+
+Python setup: `reticulate::py_require()` (reticulate 1.41 or later) creates an isolated Python environment with `transformers` and `torch` the first time it runs, so no manual Python installation is needed.
+
+```{r python}
+# torch and R packages can each bring their own OpenMP runtime on macOS; allow both so R does not abort
+Sys.setenv(KMP_DUPLICATE_LIB_OK = "TRUE", OMP_NUM_THREADS = "1")
+py_require(c("transformers", "torch"))
+transformers <- import("transformers")
+torch <- import("torch")
+py_config()
+```
+
+```{r beto-model}
+beto_id <- "finiteautomata/beto-sentiment-analysis"   # downloaded from the Hugging Face Hub on first use
+classifier <- transformers$pipeline(task = "sentiment-analysis", model = beto_id, tokenizer = beto_id,
+                                    device = if (torch$cuda$is_available()) 0L else -1L)
+classifier$model$config$id2label
+```
+
+```{r beto-predict}
+beto_out <- classifier(fasttext_errors$review, truncation = TRUE, max_length = 512L)
+fasttext_errors$beto_label <- vapply(beto_out, function(o) o$label, "")
+fasttext_errors$beto_score <- vapply(beto_out, function(o) o$score, 0)
+
+fasttext_errors <- fasttext_errors %>%
+  mutate(beto_sentiment = recode(beto_label, NEG = "negative", NEU = "neutral", POS = "positive"),
+         beto_verdict = case_when(beto_sentiment == "neutral" ~ "neutral",
+                                  beto_sentiment == as.character(sentiment) ~ "correct",
+                                  TRUE ~ "wrong"))
+
+fasttext_errors %>% count(sentiment, beto_verdict) %>% show_table()
+```
+
+```{r beto-audit-plot}
+p_beto <- ggplot(fasttext_errors, aes(x = sentiment, fill = beto_verdict)) +
+  geom_bar() +
+  scale_fill_manual(values = c(correct = "#00a862", neutral = "grey70", wrong = "#d1495b")) +
+  labs(title = "BETO on the reviews fastText misclassified", x = "True sentiment", y = "Reviews", fill = "BETO") +
+  theme_minimal()
+p_beto
+```
+
+Reviews that BETO also gets wrong (neutral predictions left out):
+
+```{r beto-wrong}
+fasttext_errors %>%
+  filter(beto_verdict == "wrong") %>%
+  arrange(desc(beto_score)) %>%
+  select(rating, sentiment, beto_sentiment, beto_score, review) %>%
+  show_table()
+```
+
+Many of the remaining errors are reviews that mix praise and complaints, or whose star rating does not match the tone of the text. Those cases are hard for both a bag-of-words model and a sentence-level classifier.
+
+# 4. Figures for the README
+
+```{r save-figures}
+fig_dir <- here("figures")
+dir.create(fig_dir, showWarnings = FALSE)
+save_fig <- function(plot, file, width = 8, height = 5) {
+  ggsave(file.path(fig_dir, file), plot, width = width, height = height, dpi = 150, bg = "white")
+}
+
+save_fig(p_cooc, "cooccurrence-network.png", width = 9, height = 7)
+save_fig(p_tsne, "glove-tsne.png", width = 9, height = 8)
+save_fig(p_conf_bin, "confusion-binary.png", width = 5, height = 4)
+save_fig(p_beto, "beto-audit.png", width = 7, height = 4.5)
+```
+
+# 5. Session info
+
+```{r session-info}
+sessionInfo()
+```
