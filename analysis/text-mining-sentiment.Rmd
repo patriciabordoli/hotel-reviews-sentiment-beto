@@ -170,7 +170,7 @@ x$upos[is_time | is_range] <- "NUM"
 x %>% filter(is_time | is_range) %>% distinct(token, lemma, upos) %>% show_table(n = 10)
 ```
 
-```{r review-terms, eval = knitr::pandoc_to(c("html", "html4", "html5"))}
+```{r review-terms, eval = knitr::pandoc_to(c("html", "html4", "html5")), echo = knitr::pandoc_to(c("html", "html4", "html5"))}
 # Browse nouns, verbs, adjectives and proper nouns to spot tagging errors (HTML only)
 x %>% filter(upos %in% c("NOUN", "VERB", "ADJ", "PROPN")) %>% select(token, lemma, upos) %>% DT::datatable()
 ```
@@ -350,7 +350,7 @@ cooc_skip <- cooccurrence(terms$lemma, skipgram = 1)
 plot_network(head(cooc_skip, 120), "Co-occurrences (words within two positions)")
 ```
 
-```{r cooc-interactive, eval = knitr::pandoc_to(c("html", "html4", "html5"))}
+```{r cooc-interactive, eval = knitr::pandoc_to(c("html", "html4", "html5")), echo = knitr::pandoc_to(c("html", "html4", "html5"))}
 interactive_network(cooc_skip)
 ```
 
@@ -463,8 +463,8 @@ nearest <- function(w, n = 8) {
   data.frame(term = names(sims), cosine = round(sims, 3), row.names = NULL)
 }
 for (w in c("murillo", "bernardino", "brueghel", "capilla")) {
-  cat(show_table(nearest(w), caption = paste("Nearest terms to", w)), sep = "\n")
-  cat("\n\n")
+  cat("\n\n**Nearest terms to ", w, "**\n\n", sep = "")
+  cat(show_table(nearest(w)), sep = "\n")
 }
 ```
 
@@ -485,7 +485,7 @@ p_tsne <- ggplot(tsne_df, aes(x, y)) +
 p_tsne
 ```
 
-```{r tsne-interactive, eval = knitr::pandoc_to(c("html", "html4", "html5"))}
+```{r tsne-interactive, eval = knitr::pandoc_to(c("html", "html4", "html5")), echo = knitr::pandoc_to(c("html", "html4", "html5"))}
 ggobj <- ggplot(tsne_df, aes(x, y, tooltip = term, data_id = term)) +
   geom_point_interactive() +
   geom_text_repel(aes(label = term), size = 2.8, box.padding = 0.1, color = "darkblue") +

@@ -264,11 +264,6 @@ x %>% filter(is_time | is_range) %>% distinct(token, lemma, upos) %>% show_table
 | 1541-1544 | 1541-1544 | NUM  |
 | 16.30h    | 16.30h    | NUM  |
 
-``` r
-# Browse nouns, verbs, adjectives and proper nouns to spot tagging errors (HTML only)
-x %>% filter(upos %in% c("NOUN", "VERB", "ADJ", "PROPN")) %>% select(token, lemma, upos) %>% DT::datatable()
-```
-
 Reviewing those terms surfaced wrong lemmas and tags, corrected here.
 Matching is case-insensitive on the token (or on the lemma, where
 stated).
@@ -503,10 +498,6 @@ plot_network(head(cooc_skip, 120), "Co-occurrences (words within two positions)"
 
 ![](text-mining-sentiment_files/figure-gfm/cooc-skip-1.png)<!-- -->
 
-``` r
-interactive_network(cooc_skip)
-```
-
 ## 1.6 Correlations
 
 Which terms appear in the same sentence, measured by correlation over a
@@ -688,10 +679,12 @@ nearest <- function(w, n = 8) {
   data.frame(term = names(sims), cosine = round(sims, 3), row.names = NULL)
 }
 for (w in c("murillo", "bernardino", "brueghel", "capilla")) {
-  cat(show_table(nearest(w), caption = paste("Nearest terms to", w)), sep = "\n")
-  cat("\n\n")
+  cat("\n\n**Nearest terms to ", w, "**\n\n", sep = "")
+  cat(show_table(nearest(w)), sep = "\n")
 }
 ```
+
+**Nearest terms to murillo**
 
 | term       | cosine |
 |:-----------|-------:|
@@ -704,7 +697,7 @@ for (w in c("murillo", "bernardino", "brueghel", "capilla")) {
 | neologismo |  0.383 |
 | pintado    |  0.381 |
 
-Nearest terms to murillo
+**Nearest terms to bernardino**
 
 | term       | cosine |
 |:-----------|-------:|
@@ -717,7 +710,7 @@ Nearest terms to murillo
 | murillo    |  0.343 |
 | pérez      |  0.327 |
 
-Nearest terms to bernardino
+**Nearest terms to brueghel**
 
 | term       | cosine |
 |:-----------|-------:|
@@ -730,7 +723,7 @@ Nearest terms to bernardino
 | gratuito   |  0.395 |
 | marzo      |  0.380 |
 
-Nearest terms to brueghel
+**Nearest terms to capilla**
 
 | term     | cosine |
 |:---------|-------:|
@@ -742,8 +735,6 @@ Nearest terms to brueghel
 | junio    |  0.498 |
 | annibale |  0.476 |
 | estudios |  0.417 |
-
-Nearest terms to capilla
 
 ### t-SNE projection
 
@@ -764,14 +755,6 @@ p_tsne
 ```
 
 ![](text-mining-sentiment_files/figure-gfm/tsne-1.png)<!-- -->
-
-``` r
-ggobj <- ggplot(tsne_df, aes(x, y, tooltip = term, data_id = term)) +
-  geom_point_interactive() +
-  geom_text_repel(aes(label = term), size = 2.8, box.padding = 0.1, color = "darkblue") +
-  labs(title = "Prado tweets: GloVe embeddings (t-SNE)", x = NULL, y = NULL) + theme_bw()
-girafe(ggobj = ggobj, width_svg = 9.6, height_svg = 8) %>% girafe_options(opts_zoom(min = 1, max = 3))
-```
 
 # 2. Sentiment classification of accommodation reviews
 
